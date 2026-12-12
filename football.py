@@ -24,20 +24,21 @@ SITE = "https://www.livescore.com/en/football/"
 
 PAST_DAYS = 2
 FUTURE_DAYS = 14
-CONCURRENCY = 6
+API_CONCURRENCY = 10
+DOM_CONCURRENCY = 4
 MAX_DETAILS = 35
-MAX_SQUADS_PER_RUN = 12
+MAX_SQUADS_PER_RUN = 16
 
 LEAGUES = [
-    ("tunisia-ligue-1", "Tunisia Ligue 1", "tunisia/ligue-i/"),
-    ("premier-league", "Premier League", "england/premier-league/"),
-    ("laliga", "LaLiga", "spain/laliga/"),
-    ("serie-a", "Serie A", "italy/serie-a/"),
-    ("bundesliga", "Bundesliga", "germany/bundesliga/"),
-    ("ligue-1", "Ligue 1", "france/ligue-1/"),
-    ("uefa-champions-league", "UEFA Champions League", "europe/champions-league/"),
-    ("uefa-europa-league", "UEFA Europa League", "europe/europa-league/"),
-    ("caf-champions-league", "CAF Champions League", "africa/caf-champions-league/"),
+    ("tunisia-ligue-1", "Tunisia Ligue 1", "tunisia/ligue-i/", True),
+    ("premier-league", "Premier League", "england/premier-league/", True),
+    ("laliga", "LaLiga", "spain/laliga/", True),
+    ("serie-a", "Serie A", "italy/serie-a/", True),
+    ("bundesliga", "Bundesliga", "germany/bundesliga/", True),
+    ("ligue-1", "Ligue 1", "france/ligue-1/", True),
+    ("uefa-champions-league", "UEFA Champions League", "europe/champions-league/", False),
+    ("uefa-europa-league", "UEFA Europa League", "europe/europa-league/", False),
+    ("caf-champions-league", "CAF Champions League", "africa/caf-champions-league/", False),
 ]
 
 HEADERS = {
@@ -45,6 +46,25 @@ HEADERS = {
     "Origin": "https://www.livescore.com",
     "Referer": "https://www.livescore.com/",
 }
+
+BLOCKED_RESOURCE_TYPES = {"image", "media", "font"}
+BLOCKED_URL_PARTS = (
+    "googlesyndication",
+    "doubleclick",
+    "googletagmanager",
+    "google-analytics",
+    "melbet",
+    "facebook.net",
+    "criteo",
+    "taboola",
+    "outbrain",
+    "amazon-adsystem",
+    "adnxs",
+)
+
+BAD_STAGE_RE = re.compile(
+    r"\b(women|woman|feminine|femenina|frauen|u15|u16|u17|u18|u19|u20|u21|u23|youth|reserves?|amateur|futsal|beach)\b"
+)
 
 STANDINGS_JS = r"""() => {
   function getStats(tid) {
@@ -84,7 +104,7 @@ STANDINGS_JS = r"""() => {
     const link = nmCell.querySelector('a') || nmCell;
     const team = (link.innerText || "").split('\n')[0].trim();
     const href = nmCell.querySelector('a')?.getAttribute('href') || "";
-    const logo = nmCell.querySelector('img')?.src || "";
+    const logo = nmCell.querySelector('img')?.getAttribute('src') || nmCell.querySelector('img')?.src || "";
     if (!team) return null;
     return { position: pos, team, team_logo: logo, team_href: href, ...getStats(tid) };
   }
@@ -140,7 +160,7 @@ STATS_DOM_JS = r"""() => {
       if (!name || name === 'Player' || name === 'Team' || name === 'Goals' || name === 'Assists') continue;
       const nums = lines.slice(startIdx + 1).filter(x => /^[+-]?\d+(\.\d+)?$/.test(x));
       const sub = lines.slice(startIdx + 1).find(x => !/^[+-]?\d+(\.\d+)?$/.test(x)) || '';
-      const logo = r.querySelector('img')?.src || '';
+      const logo = r.querySelector('img')?.getAttribute('src') || r.querySelector('img')?.src || '';
       if (nums.length >= 1) {
         out[key].push({
           rank,
@@ -193,7 +213,7 @@ SQUAD_DOM_JS = r"""() => {
 
 def load_json(url, label):
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Twensa/8.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Twensa/8.2"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -259,17 +279,25 @@ def logo_url(path):
     return s if s.startswith("http") else (LOGO_CDN + s.lstrip("/"))
 
 
-def stage_to_slug(st):
+def is_excluded_stage(st):
     ccd = (st.get("Ccd") or "").strip().lower()
     scd = (st.get("Scd") or "").strip().lower()
     cnm = (st.get("Cnm") or "").strip().lower()
     comp = (st.get("CompN") or "").strip().lower()
     snm = (st.get("Snm") or "").strip().lower()
     full = f"{ccd} {scd} {cnm} {comp} {snm}"
+    return bool(BAD_STAGE_RE.search(full))
 
-    bad = r"\b(women|woman|feminine|femenina|frauen|u17|u18|u19|u20|u21|u23|youth|reserves?|amateur|futsal)\b"
-    if re.search(bad, full):
+
+def stage_to_slug(st):
+    if is_excluded_stage(st):
         return ""
+    ccd = (st.get("Ccd") or "").strip().lower()
+    scd = (st.get("Scd") or "").strip().lower()
+    cnm = (st.get("Cnm") or "").strip().lower()
+    comp = (st.get("CompN") or "").strip().lower()
+    snm = (st.get("Snm") or "").strip().lower()
+    full = f"{ccd} {scd} {cnm} {comp} {snm}"
 
     if ccd == "tunisia" and (scd in ("ligue-i", "ligue-1", "ligue-1-pro") or comp in ("ligue i", "ligue 1") or snm.startswith("ligue i")):
         return "tunisia-ligue-1"
@@ -414,7 +442,11 @@ def parse_details(sb):
     incs = sb.get("Incs") or {}
     events = []
     if isinstance(incs, dict):
-        imap = {36: "goal", 37: "penalty_goal", 39: "own_goal", 43: "yellow_card", 44: "second_yellow", 45: "red_card"}
+        imap = {
+            36: "goal", 37: "penalty_goal", 39: "own_goal",
+            43: "yellow_card", 44: "second_yellow", 45: "red_card",
+            46: "sub", 47: "sub",
+        }
         for hk in sorted(incs.keys()):
             for inc in (incs.get(hk) or []):
                 if not isinstance(inc, dict) or inc.get("IT") not in imap:
@@ -472,9 +504,11 @@ async def fetch_details(ctx, m):
     if not eid:
         return {}
     merged = {}
-    for ep in ("scoreboard", "info", "statistics", "incidents", "lineups", "h2h"):
+    is_fixture = (m.get("status") == "fixture")
+    endpoints = ("scoreboard", "info", "lineups", "h2h") if is_fixture else ("scoreboard", "info", "statistics", "incidents", "lineups", "h2h")
+    for ep in endpoints:
         try:
-            r = await ctx.request.get(f"{API_BASE}{ep}/soccer/{eid}?locale=en", headers=HEADERS, timeout=8000)
+            r = await ctx.request.get(f"{API_BASE}{ep}/soccer/{eid}?locale=en", headers=HEADERS, timeout=7000)
             if r.status == 200:
                 part = await r.json()
                 if isinstance(part, dict):
@@ -557,7 +591,6 @@ def attach_form_and_splits(standings, results):
 
 
 def build_fallback_stats(standings, results):
-    """Fallback Player/Team stats computed from scraped standings & goal events when LiveScore has no xG page."""
     team_goals = []
     tbl = standings.get("table", []) if isinstance(standings, dict) else []
     for r in tbl:
@@ -571,18 +604,36 @@ def build_fallback_stats(standings, results):
         t["rank"] = str(i)
 
     scorers, assists = {}, {}
+    player_club = {}
     for m in results:
         for ev in (m.get("events") or []):
+            club = m.get("home", "") if ev.get("team") == "home" else m.get("away", "")
             if ev.get("type") in ("goal", "penalty_goal") and ev.get("player"):
                 p = ev["player"]
                 scorers[p] = scorers.get(p, 0) + 1
+                if club and p not in player_club:
+                    player_club[p] = club
             if ev.get("assist"):
                 a = ev["assist"]
                 assists[a] = assists.get(a, 0) + 1
+                if club and a not in player_club:
+                    player_club[a] = club
 
-    p_goals = [{"rank": str(i), "name": k, "sub": "", "val": str(v), "xg": "", "diff": ""} for i, (k, v) in enumerate(sorted(scorers.items(), key=lambda x: x[1], reverse=True)[:10], 1)]
-    p_assists = [{"rank": str(i), "name": k, "sub": "", "val": str(v), "xg": "", "diff": ""} for i, (k, v) in enumerate(sorted(assists.items(), key=lambda x: x[1], reverse=True)[:10], 1)]
+    p_goals = [{"rank": str(i), "name": k, "sub": player_club.get(k, ""), "val": str(v), "xg": "", "diff": ""} for i, (k, v) in enumerate(sorted(scorers.items(), key=lambda x: x[1], reverse=True)[:10], 1)]
+    p_assists = [{"rank": str(i), "name": k, "sub": player_club.get(k, ""), "val": str(v), "xg": "", "diff": ""} for i, (k, v) in enumerate(sorted(assists.items(), key=lambda x: x[1], reverse=True)[:10], 1)]
     return {"goals": p_goals, "assists": p_assists}, {"goals": team_goals[:10], "assists": []}
+
+
+async def route_blocker(route):
+    req = route.request
+    if req.resource_type in BLOCKED_RESOURCE_TYPES:
+        await route.abort()
+        return
+    u = req.url.lower()
+    if any(b in u for b in BLOCKED_URL_PARTS):
+        await route.abort()
+        return
+    await route.continue_()
 
 
 async def scrape_live(ctx):
@@ -592,22 +643,24 @@ async def scrape_live(ctx):
         if r.status == 200:
             data = await r.json()
             for st in (data.get("Stages") or []):
+                if is_excluded_stage(st):
+                    continue
                 for ev in (st.get("Events") or []):
                     b, it = parse_event(ev, st)
                     if b == "live" and it:
                         out.append(it)
     except Exception as e:
         print(f"Live API error: {e}")
-    out = merge_matches(out, [], limit=120)
-    print(f"live: {len(out)} matches")
+    out = merge_matches(out, [], limit=100)
+    print(f"live: {len(out)} senior matches")
     return {"matches": out, "count": len(out), "updated_at": datetime.now(timezone.utc).isoformat()}
 
 
 async def scrape_dates(ctx):
     today = datetime.now(timezone.utc).date()
     days = [(today + timedelta(days=d)).strftime("%Y%m%d") for d in range(-PAST_DAYS, FUTURE_DAYS + 1)]
-    by_lg = {slug: {"fixtures": [], "results": [], "league_logo": ""} for slug, _, _ in LEAGUES}
-    sem = asyncio.Semaphore(CONCURRENCY)
+    by_lg = {slug: {"fixtures": [], "results": [], "league_logo": ""} for slug, _, _, _ in LEAGUES}
+    sem = asyncio.Semaphore(API_CONCURRENCY)
 
     async def one_day(ymd):
         async with sem:
@@ -634,61 +687,80 @@ async def scrape_dates(ctx):
     return by_lg
 
 
-async def scrape_league_dom(ctx, name, path):
-    page = await ctx.new_page()
-    st, lg_logo = {}, ""
-    p_stats, t_stats = {"goals": [], "assists": []}, {"goals": [], "assists": []}
-    try:
-        await page.goto(SITE + path + "standings/", wait_until="domcontentloaded", timeout=45000)
+async def scrape_league_dom(ctx, sem, slug, name, path, has_stats_tabs):
+    async with sem:
+        page = await ctx.new_page()
+        st, lg_logo = {}, ""
+        p_stats, t_stats = {"goals": [], "assists": []}, {"goals": [], "assists": []}
         try:
-            el = await page.query_selector('img[src*="stage"], img[src*="competition"], img.Ok')
-            if el:
-                lg_logo = await el.get_attribute("src") or ""
-        except Exception:
-            pass
-        try:
-            await page.wait_for_selector('div[data-id^="rw-"]', timeout=12000)
-            st = await page.evaluate(STANDINGS_JS)
-        except Exception as e:
-            print(f"{name} standings warn: {e}")
-
-        # Hard-scrape Player Stats & Team Stats tabs on LiveScore
-        for sub_path, target in (("player-stats/", "player"), ("team-stats/", "team")):
+            await page.goto(SITE + path + "standings/", wait_until="domcontentloaded", timeout=30000)
             try:
-                await page.goto(SITE + path + sub_path, wait_until="domcontentloaded", timeout=20000)
-                await page.wait_for_timeout(1500)
-                parsed = await page.evaluate(STATS_DOM_JS)
-                if target == "player" and (parsed.get("goals") or parsed.get("assists")):
-                    p_stats = parsed
-                elif target == "team" and (parsed.get("goals") or parsed.get("assists")):
-                    t_stats = parsed
+                el = await page.query_selector('img[src*="stage"], img[src*="competition"], img.Ok')
+                if el:
+                    lg_logo = await el.get_attribute("src") or ""
             except Exception:
-                continue
-    except Exception as e:
-        print(f"{name} DOM err: {e}")
-    finally:
-        await page.close()
-    return st, lg_logo, p_stats, t_stats
+                pass
+            try:
+                await page.wait_for_selector('div[data-id^="rw-"]', timeout=9000)
+                st = await page.evaluate(STANDINGS_JS)
+            except Exception as e:
+                print(f"{name} standings warn: {e}")
+
+            if has_stats_tabs:
+                for sub_path, target in (("player-stats/", "player"), ("team-stats/", "team")):
+                    try:
+                        await page.goto(SITE + path + sub_path, wait_until="domcontentloaded", timeout=15000)
+                        try:
+                            await page.wait_for_function(
+                                "() => document.body.innerText.includes('Goals') || document.body.innerText.includes('Assists')",
+                                timeout=3500,
+                            )
+                        except Exception:
+                            pass
+                        parsed = await page.evaluate(STATS_DOM_JS)
+                        if target == "player" and (parsed.get("goals") or parsed.get("assists")):
+                            p_stats = parsed
+                        elif target == "team" and (parsed.get("goals") or parsed.get("assists")):
+                            t_stats = parsed
+                    except Exception:
+                        continue
+        except Exception as e:
+            print(f"{name} DOM err: {e}")
+        finally:
+            await page.close()
+        return slug, st, lg_logo, p_stats, t_stats
 
 
 async def scrape_squads_batch(ctx, team_links, squads_cache):
+    pending = [
+        (tkey, info)
+        for tkey, info in team_links.items()
+        if info.get("href") and not (tkey in squads_cache and squads_cache[tkey].get("groups"))
+    ][:MAX_SQUADS_PER_RUN]
+
+    if not pending:
+        return squads_cache
+
+    sem = asyncio.Semaphore(DOM_CONCURRENCY)
     fetched = 0
-    page = await ctx.new_page()
-    try:
-        for tkey, info in team_links.items():
-            if fetched >= MAX_SQUADS_PER_RUN:
-                break
-            if tkey in squads_cache and squads_cache[tkey].get("groups"):
-                continue
-            href = info.get("href", "")
-            if not href:
-                continue
-            url = href if href.startswith("http") else ("https://www.livescore.com" + href)
-            if not url.endswith("/"):
-                url += "/"
+
+    async def fetch_one_squad(tkey, info):
+        nonlocal fetched
+        async with sem:
+            page = await ctx.new_page()
             try:
-                await page.goto(url + "squad/", wait_until="domcontentloaded", timeout=20000)
-                await page.wait_for_timeout(1200)
+                href = info["href"]
+                url = href if href.startswith("http") else ("https://www.livescore.com" + href)
+                if not url.endswith("/"):
+                    url += "/"
+                await page.goto(url + "squad/", wait_until="domcontentloaded", timeout=15000)
+                try:
+                    await page.wait_for_function(
+                        "() => document.body.innerText.includes('Goalkeepers') || document.body.innerText.includes('Coach')",
+                        timeout=3500,
+                    )
+                except Exception:
+                    pass
                 sq = await page.evaluate(SQUAD_DOM_JS)
                 has_players = any(sq.get("groups", {}).get(k) for k in ("goalkeepers", "defenders", "midfielders", "forwards"))
                 if has_players or sq.get("coach"):
@@ -698,9 +770,11 @@ async def scrape_squads_batch(ctx, team_links, squads_cache):
                     squads_cache[tkey] = sq
                     fetched += 1
             except Exception:
-                continue
-    finally:
-        await page.close()
+                pass
+            finally:
+                await page.close()
+
+    await asyncio.gather(*(fetch_one_squad(tk, inf) for tk, inf in pending))
     if fetched:
         print(f"Scraped {fetched} new team squads (total cached: {len(squads_cache)})")
     return squads_cache
@@ -732,7 +806,7 @@ async def enrich_all(ctx, payload, cache):
                     todo.append(m)
 
     batch = todo[:MAX_DETAILS]
-    sem = asyncio.Semaphore(CONCURRENCY)
+    sem = asyncio.Semaphore(API_CONCURRENCY)
 
     async def work(m):
         async with sem:
@@ -761,12 +835,13 @@ async def enrich_all(ctx, payload, cache):
 
 
 async def main():
+    t0 = datetime.now(timezone.utc)
     old_hist = load_json(HISTORY_URL, "history")
     cache = clean_cache(load_json(DETAILS_URL, "match_details"))
     squads_cache = load_json(SQUADS_URL, "squads")
     new_hist = {}
     team_links = {}
-    payload = {"updated_at": datetime.now(timezone.utc).isoformat(), "live": {}, "leagues": {}}
+    payload = {"updated_at": t0.isoformat(), "live": {}, "leagues": {}}
 
     async with Stealth().use_async(async_playwright()) as p:
         browser = await p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
@@ -775,18 +850,26 @@ async def main():
             timezone_id="UTC",
             locale="en-GB",
         )
-        live_res, date_data = await asyncio.gather(scrape_live(ctx), scrape_dates(ctx))
-        payload["live"] = live_res
+        await ctx.route("**/*", route_blocker)
 
-        for slug, name, path in LEAGUES:
-            st, dom_logo, p_stats, t_stats = await scrape_league_dom(ctx, name, path)
+        dom_sem = asyncio.Semaphore(DOM_CONCURRENCY)
+        live_task = scrape_live(ctx)
+        dates_task = scrape_dates(ctx)
+        dom_tasks = [scrape_league_dom(ctx, dom_sem, slug, name, path, has_st) for slug, name, path, has_st in LEAGUES]
+
+        all_res = await asyncio.gather(live_task, dates_task, *dom_tasks)
+        payload["live"] = all_res[0]
+        date_data = all_res[1]
+        dom_map = {r[0]: r[1:] for r in all_res[2:]}
+
+        for slug, name, path, _ in LEAGUES:
+            st, dom_logo, p_stats, t_stats = dom_map.get(slug, ({}, "", {"goals": [], "assists": []}, {"goals": [], "assists": []}))
             fx = merge_matches(date_data[slug]["fixtures"], [], limit=60)
             fx.sort(key=lambda m: m.get("kickoff_iso") or "9999")
             rs = merge_matches(date_data[slug]["results"], old_hist.get(slug, []), limit=150)
             rs.sort(key=lambda m: m.get("kickoff_iso") or "", reverse=True)
             st = attach_form_and_splits(st, rs)
 
-            # Collect team links for squad scraping
             rows_all = st.get("table", []) if st.get("type") == "single" else [r for g in st.get("groups", []) for r in g.get("table", [])]
             for r in rows_all:
                 if r.get("team") and r.get("team_href"):
@@ -822,7 +905,9 @@ async def main():
         json.dump(cache, f, ensure_ascii=False, separators=(",", ":"))
     with open("public/squads.json", "w", encoding="utf-8") as f:
         json.dump(squads_cache, f, ensure_ascii=False, separators=(",", ":"))
-    print("Saved public/football.json, history.json, match_details.json & squads.json")
+
+    elapsed = (datetime.now(timezone.utc) - t0).total_seconds()
+    print(f"Done in {elapsed:.1f}s -> saved football.json, history.json, match_details.json & squads.json")
 
 
 if __name__ == "__main__":
