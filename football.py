@@ -14,6 +14,7 @@ sys.stdout.reconfigure(line_buffering=True)
 RAW = "https://raw.githubusercontent.com/Walido85/sports/data/"
 HISTORY_URL = RAW + "history.json"
 DETAILS_URL = RAW + "match_details.json"
+SQUADS_URL = RAW + "squads.json"
 
 API_BASE = "https://prod-cdn-public-api.livescore.com/v1/api/app/"
 LIVE_API = API_BASE + "live/soccer/0?countryCode=TN&locale=en"
@@ -24,7 +25,8 @@ SITE = "https://www.livescore.com/en/football/"
 PAST_DAYS = 2
 FUTURE_DAYS = 14
 CONCURRENCY = 6
-MAX_DETAILS = 20
+MAX_DETAILS = 35
+MAX_SQUADS_PER_RUN = 12
 
 LEAGUES = [
     ("tunisia-ligue-1", "Tunisia Ligue 1", "tunisia/ligue-i/"),
@@ -81,9 +83,10 @@ STANDINGS_JS = r"""() => {
     const pos = (posTxt.trim().match(/\d+/) || [""])[0];
     const link = nmCell.querySelector('a') || nmCell;
     const team = (link.innerText || "").split('\n')[0].trim();
+    const href = nmCell.querySelector('a')?.getAttribute('href') || "";
     const logo = nmCell.querySelector('img')?.src || "";
     if (!team) return null;
-    return { position: pos, team, team_logo: logo, ...getStats(tid) };
+    return { position: pos, team, team_logo: logo, team_href: href, ...getStats(tid) };
   }
 
   const subs = document.querySelectorAll('div[data-id^="lt-tb-all-"]');
@@ -116,10 +119,81 @@ STANDINGS_JS = r"""() => {
   return { type: "single", table };
 }"""
 
+STATS_DOM_JS = r"""() => {
+  const out = { goals: [], assists: [] };
+  const headings = Array.from(document.querySelectorAll('h2, h3, div, span')).filter(el => {
+    const t = (el.innerText || '').trim();
+    return t === 'Goals' || t === 'Assists';
+  });
+  for (const h of headings) {
+    const key = h.innerText.trim().toLowerCase();
+    if (out[key].length) continue;
+    let box = h.closest('section') || h.parentElement?.parentElement || h.parentElement;
+    if (!box) continue;
+    const rows = box.querySelectorAll('a[href*="/football/"], tr, div[role="row"]');
+    for (const r of rows) {
+      const lines = (r.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+      if (lines.length < 3) continue;
+      const rank = /^\d+$/.test(lines[0]) ? lines[0] : String(out[key].length + 1);
+      const startIdx = /^\d+$/.test(lines[0]) ? 1 : 0;
+      const name = lines[startIdx] || '';
+      if (!name || name === 'Player' || name === 'Team' || name === 'Goals' || name === 'Assists') continue;
+      const nums = lines.slice(startIdx + 1).filter(x => /^[+-]?\d+(\.\d+)?$/.test(x));
+      const sub = lines.slice(startIdx + 1).find(x => !/^[+-]?\d+(\.\d+)?$/.test(x)) || '';
+      const logo = r.querySelector('img')?.src || '';
+      if (nums.length >= 1) {
+        out[key].push({
+          rank,
+          name,
+          sub,
+          logo,
+          val: nums[0] || '0',
+          xg: nums[1] || '',
+          diff: nums[2] || ''
+        });
+      }
+      if (out[key].length >= 10) break;
+    }
+  }
+  return out;
+}"""
+
+SQUAD_DOM_JS = r"""() => {
+  const res = { coach: null, groups: { goalkeepers: [], defenders: [], midfielders: [], forwards: [] } };
+  const text = document.body.innerText || '';
+  const lines = text.split('\n').map(s => s.trim()).filter(Boolean);
+  let section = '';
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    const low = l.toLowerCase();
+    if (low === 'coach' || low === 'manager') { section = 'coach'; continue; }
+    if (low === 'goalkeepers') { section = 'goalkeepers'; continue; }
+    if (low === 'defenders') { section = 'defenders'; continue; }
+    if (low === 'midfielders') { section = 'midfielders'; continue; }
+    if (low === 'forwards' || low === 'attackers') { section = 'forwards'; continue; }
+    if (low === 'discover more' || low === 'standings' || low === 'results') { section = ''; continue; }
+
+    if (section === 'coach' && !res.coach && l.length > 2 && l.length < 50) {
+      const next = lines[i + 1] || '';
+      res.coach = { name: l, country: (next.length < 30 && !next.startsWith('#')) ? next : '' };
+      section = '';
+    } else if (section in res.groups) {
+      const next = lines[i + 1] || '';
+      if (next.startsWith('#')) {
+        const num = next.replace('#', '').trim();
+        const ctry = (lines[i + 2] && !lines[i + 2].startsWith('#') && lines[i + 2].length < 30) ? lines[i + 2] : '';
+        res.groups[section].push({ name: l, number: num, country: ctry });
+        i += ctry ? 2 : 1;
+      }
+    }
+  }
+  return res;
+}"""
+
 
 def load_json(url, label):
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Twensa/5.2"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Twensa/8.0"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -263,6 +337,35 @@ def parse_event(ev, st):
     return "fixture", base
 
 
+def parse_h2h_list(raw_list):
+    out = []
+    if not isinstance(raw_list, list):
+        return out
+    for ev in raw_list[:10]:
+        if not isinstance(ev, dict):
+            continue
+        t1l, t2l = ev.get("T1") or [], ev.get("T2") or []
+        if not t1l or not t2l:
+            continue
+        t1 = t1l[0] if isinstance(t1l[0], dict) else {}
+        t2 = t2l[0] if isinstance(t2l[0], dict) else {}
+        home, away = (t1.get("Nm") or "").strip(), (t2.get("Nm") or "").strip()
+        if not home or not away:
+            continue
+        _, d_lbl, _ = parse_esd(ev.get("Esd"))
+        tr1, tr2 = ev.get("Tr1"), ev.get("Tr2")
+        sc = f"{tr1} - {tr2}" if (tr1 is not None and tr2 is not None) else "-- - --"
+        comp = ev.get("CompN") or ev.get("Snm") or ev.get("Cnm") or ""
+        out.append({
+            "home": home, "away": away,
+            "home_logo": logo_url(t1.get("Img")),
+            "away_logo": logo_url(t2.get("Img")),
+            "score": sc, "date": d_lbl, "comp": comp,
+            "status": str(ev.get("Eps") or "FT"),
+        })
+    return out
+
+
 def parse_details(sb):
     if not isinstance(sb, dict):
         return {}
@@ -343,11 +446,24 @@ def parse_details(sb):
                 elif pl.get("Pon") == "SUB" or (isinstance(ppos, int) and ppos >= 6):
                     subs.append({"name": pn, "number": pnum})
                 else:
-                    starters.append({"name": pn, "number": pnum})
+                    starters.append({"name": pn, "number": pnum, "pos": ppos or 0})
             if fo or starters or coach:
-                lineups[side] = {"formation": fo, "coach": coach, "starters": starters[:11], "subs": subs[:12]}
+                lineups[side] = {
+                    "formation": fo,
+                    "coach": coach,
+                    "possible": bool(lu.get("IsP") or lu.get("Pr")),
+                    "starters": starters[:11],
+                    "subs": subs[:12],
+                }
         if lineups:
             out["lineups"] = lineups
+
+    h2h_root = sb.get("H2H") or sb.get("h2h")
+    if isinstance(h2h_root, list) and h2h_root:
+        parsed_h2h = parse_h2h_list(h2h_root)
+        if parsed_h2h:
+            out["h2h"] = parsed_h2h
+
     return out
 
 
@@ -356,7 +472,7 @@ async def fetch_details(ctx, m):
     if not eid:
         return {}
     merged = {}
-    for ep in ("scoreboard", "info", "statistics", "incidents", "lineups"):
+    for ep in ("scoreboard", "info", "statistics", "incidents", "lineups", "h2h"):
         try:
             r = await ctx.request.get(f"{API_BASE}{ep}/soccer/{eid}?locale=en", headers=HEADERS, timeout=8000)
             if r.status == 200:
@@ -368,20 +484,61 @@ async def fetch_details(ctx, m):
     return parse_details(merged)
 
 
-def attach_form(standings, results):
+def attach_form_and_splits(standings, results):
     forms = {}
+    home_tbl, away_tbl = {}, {}
+
+    def init_rec(d, team, logo=""):
+        if team not in d:
+            d[team] = {"team": team, "team_logo": logo, "played": 0, "wins": 0, "draws": 0, "losses": 0, "goals_for": 0, "goals_against": 0, "goal_diff": 0, "points": 0}
+
     for m in results:
         sc = re.match(r"^\s*(\d+)\s*-\s*(\d+)\s*$", m.get("score", ""))
         if not sc:
             continue
         hs, as_ = int(sc.group(1)), int(sc.group(2))
-        hk, ak = norm(m.get("home")), norm(m.get("away"))
+        h, a = m.get("home", ""), m.get("away", "")
+        hk, ak = norm(h), norm(a)
         forms.setdefault(hk, [])
         forms.setdefault(ak, [])
         if len(forms[hk]) < 5:
             forms[hk].append("W" if hs > as_ else ("L" if hs < as_ else "D"))
         if len(forms[ak]) < 5:
             forms[ak].append("W" if as_ > hs else ("L" if as_ < hs else "D"))
+
+        init_rec(home_tbl, h, m.get("home_logo", ""))
+        init_rec(away_tbl, a, m.get("away_logo", ""))
+        home_tbl[h]["played"] += 1
+        away_tbl[a]["played"] += 1
+        home_tbl[h]["goals_for"] += hs
+        home_tbl[h]["goals_against"] += as_
+        away_tbl[a]["goals_for"] += as_
+        away_tbl[a]["goals_against"] += hs
+        if hs > as_:
+            home_tbl[h]["wins"] += 1
+            home_tbl[h]["points"] += 3
+            away_tbl[a]["losses"] += 1
+        elif as_ > hs:
+            away_tbl[a]["wins"] += 1
+            away_tbl[a]["points"] += 3
+            home_tbl[h]["losses"] += 1
+        else:
+            home_tbl[h]["draws"] += 1
+            home_tbl[h]["points"] += 1
+            away_tbl[a]["draws"] += 1
+            away_tbl[a]["points"] += 1
+
+    def finalize_split(d):
+        rows = list(d.values())
+        for r in rows:
+            r["goal_diff"] = r["goals_for"] - r["goals_against"]
+        rows.sort(key=lambda r: (r["points"], r["goal_diff"], r["goals_for"]), reverse=True)
+        for idx, r in enumerate(rows, 1):
+            r["position"] = str(idx)
+            r["form"] = forms.get(norm(r["team"]), [])
+            for k in ("played", "wins", "draws", "losses", "goals_for", "goals_against", "goal_diff", "points"):
+                r[k] = str(r[k])
+        return rows
 
     def fill(tbl):
         for r in tbl:
@@ -390,11 +547,42 @@ def attach_form(standings, results):
     if isinstance(standings, dict):
         if standings.get("type") == "single" and standings.get("table"):
             fill(standings["table"])
+            standings["home_table"] = finalize_split(home_tbl)
+            standings["away_table"] = finalize_split(away_tbl)
         elif standings.get("type") == "groups" and standings.get("groups"):
             for g in standings["groups"]:
                 if g.get("table"):
                     fill(g["table"])
     return standings
+
+
+def build_fallback_stats(standings, results):
+    """Fallback Player/Team stats computed from scraped standings & goal events when LiveScore has no xG page."""
+    team_goals = []
+    tbl = standings.get("table", []) if isinstance(standings, dict) else []
+    for r in tbl:
+        try:
+            gf = int(r.get("goals_for", 0))
+        except Exception:
+            gf = 0
+        team_goals.append({"name": r.get("team", ""), "logo": r.get("team_logo", ""), "val": str(gf), "xg": "", "diff": str(r.get("goal_diff", ""))})
+    team_goals.sort(key=lambda x: int(x["val"]), reverse=True)
+    for i, t in enumerate(team_goals[:10], 1):
+        t["rank"] = str(i)
+
+    scorers, assists = {}, {}
+    for m in results:
+        for ev in (m.get("events") or []):
+            if ev.get("type") in ("goal", "penalty_goal") and ev.get("player"):
+                p = ev["player"]
+                scorers[p] = scorers.get(p, 0) + 1
+            if ev.get("assist"):
+                a = ev["assist"]
+                assists[a] = assists.get(a, 0) + 1
+
+    p_goals = [{"rank": str(i), "name": k, "sub": "", "val": str(v), "xg": "", "diff": ""} for i, (k, v) in enumerate(sorted(scorers.items(), key=lambda x: x[1], reverse=True)[:10], 1)]
+    p_assists = [{"rank": str(i), "name": k, "sub": "", "val": str(v), "xg": "", "diff": ""} for i, (k, v) in enumerate(sorted(assists.items(), key=lambda x: x[1], reverse=True)[:10], 1)]
+    return {"goals": p_goals, "assists": p_assists}, {"goals": team_goals[:10], "assists": []}
 
 
 async def scrape_live(ctx):
@@ -446,11 +634,12 @@ async def scrape_dates(ctx):
     return by_lg
 
 
-async def scrape_standings(ctx, name, path):
+async def scrape_league_dom(ctx, name, path):
     page = await ctx.new_page()
     st, lg_logo = {}, ""
+    p_stats, t_stats = {"goals": [], "assists": []}, {"goals": [], "assists": []}
     try:
-        await page.goto(SITE + path + "standings/", wait_until="domcontentloaded", timeout=50000)
+        await page.goto(SITE + path + "standings/", wait_until="domcontentloaded", timeout=45000)
         try:
             el = await page.query_selector('img[src*="stage"], img[src*="competition"], img.Ok')
             if el:
@@ -458,15 +647,63 @@ async def scrape_standings(ctx, name, path):
         except Exception:
             pass
         try:
-            await page.wait_for_selector('div[data-id^="rw-"]', timeout=15000)
+            await page.wait_for_selector('div[data-id^="rw-"]', timeout=12000)
             st = await page.evaluate(STANDINGS_JS)
         except Exception as e:
             print(f"{name} standings warn: {e}")
+
+        # Hard-scrape Player Stats & Team Stats tabs on LiveScore
+        for sub_path, target in (("player-stats/", "player"), ("team-stats/", "team")):
+            try:
+                await page.goto(SITE + path + sub_path, wait_until="domcontentloaded", timeout=20000)
+                await page.wait_for_timeout(1500)
+                parsed = await page.evaluate(STATS_DOM_JS)
+                if target == "player" and (parsed.get("goals") or parsed.get("assists")):
+                    p_stats = parsed
+                elif target == "team" and (parsed.get("goals") or parsed.get("assists")):
+                    t_stats = parsed
+            except Exception:
+                continue
     except Exception as e:
-        print(f"{name} standings err: {e}")
+        print(f"{name} DOM err: {e}")
     finally:
         await page.close()
-    return st, lg_logo
+    return st, lg_logo, p_stats, t_stats
+
+
+async def scrape_squads_batch(ctx, team_links, squads_cache):
+    fetched = 0
+    page = await ctx.new_page()
+    try:
+        for tkey, info in team_links.items():
+            if fetched >= MAX_SQUADS_PER_RUN:
+                break
+            if tkey in squads_cache and squads_cache[tkey].get("groups"):
+                continue
+            href = info.get("href", "")
+            if not href:
+                continue
+            url = href if href.startswith("http") else ("https://www.livescore.com" + href)
+            if not url.endswith("/"):
+                url += "/"
+            try:
+                await page.goto(url + "squad/", wait_until="domcontentloaded", timeout=20000)
+                await page.wait_for_timeout(1200)
+                sq = await page.evaluate(SQUAD_DOM_JS)
+                has_players = any(sq.get("groups", {}).get(k) for k in ("goalkeepers", "defenders", "midfielders", "forwards"))
+                if has_players or sq.get("coach"):
+                    sq["team"] = info["team"]
+                    sq["logo"] = info.get("logo", "")
+                    sq["updated_at"] = datetime.now(timezone.utc).isoformat()
+                    squads_cache[tkey] = sq
+                    fetched += 1
+            except Exception:
+                continue
+    finally:
+        await page.close()
+    if fetched:
+        print(f"Scraped {fetched} new team squads (total cached: {len(squads_cache)})")
+    return squads_cache
 
 
 async def enrich_all(ctx, payload, cache):
@@ -477,15 +714,15 @@ async def enrich_all(ctx, payload, cache):
             seen.add(eid)
             todo.append(m)
     for lg in payload.get("leagues", {}).values():
-        for m in (lg.get("fixtures") or [])[:4]:
+        for m in (lg.get("fixtures") or [])[:6]:
             eid = m.get("eid")
             if eid and eid not in seen:
                 seen.add(eid)
-                if eid in cache and cache[eid].get("stadium"):
+                if eid in cache and cache[eid].get("stadium") and cache[eid].get("h2h"):
                     m.update(cache[eid])
                 else:
                     todo.append(m)
-        for m in (lg.get("results") or [])[:2]:
+        for m in (lg.get("results") or [])[:3]:
             eid = m.get("eid")
             if eid and eid not in seen:
                 seen.add(eid)
@@ -507,7 +744,7 @@ async def enrich_all(ctx, payload, cache):
 
     if batch:
         await asyncio.gather(*(work(m) for m in batch))
-        print(f"Enriched {len(batch)} matches")
+        print(f"Enriched {len(batch)} matches (info, lineups, stats, events, h2h)")
 
     for lg in payload.get("leagues", {}).values():
         for b in ("fixtures", "results"):
@@ -517,8 +754,8 @@ async def enrich_all(ctx, payload, cache):
                     for k, v in cache[eid].items():
                         m.setdefault(k, v)
 
-    if len(cache) > 500:
-        keys = list(cache.keys())[-500:]
+    if len(cache) > 600:
+        keys = list(cache.keys())[-600:]
         cache = {k: cache[k] for k in keys}
     return cache
 
@@ -526,7 +763,9 @@ async def enrich_all(ctx, payload, cache):
 async def main():
     old_hist = load_json(HISTORY_URL, "history")
     cache = clean_cache(load_json(DETAILS_URL, "match_details"))
+    squads_cache = load_json(SQUADS_URL, "squads")
     new_hist = {}
+    team_links = {}
     payload = {"updated_at": datetime.now(timezone.utc).isoformat(), "live": {}, "leagues": {}}
 
     async with Stealth().use_async(async_playwright()) as p:
@@ -540,23 +779,38 @@ async def main():
         payload["live"] = live_res
 
         for slug, name, path in LEAGUES:
-            st, dom_logo = await scrape_standings(ctx, name, path)
+            st, dom_logo, p_stats, t_stats = await scrape_league_dom(ctx, name, path)
             fx = merge_matches(date_data[slug]["fixtures"], [], limit=60)
             fx.sort(key=lambda m: m.get("kickoff_iso") or "9999")
             rs = merge_matches(date_data[slug]["results"], old_hist.get(slug, []), limit=150)
             rs.sort(key=lambda m: m.get("kickoff_iso") or "", reverse=True)
-            st = attach_form(st, rs)
-            t_cnt = len(st.get("table", [])) if st.get("type") == "single" else sum(len(g.get("table", [])) for g in st.get("groups", []))
-            print(f"{name}: {len(fx)} Fix | {len(rs)} Res | {t_cnt} Teams")
+            st = attach_form_and_splits(st, rs)
+
+            # Collect team links for squad scraping
+            rows_all = st.get("table", []) if st.get("type") == "single" else [r for g in st.get("groups", []) for r in g.get("table", [])]
+            for r in rows_all:
+                if r.get("team") and r.get("team_href"):
+                    team_links[norm(r["team"])] = {"team": r["team"], "logo": r.get("team_logo", ""), "href": r["team_href"]}
+                    r.pop("team_href", None)
+
+            fb_p, fb_t = build_fallback_stats(st, rs)
+            if not p_stats.get("goals") and not p_stats.get("assists"):
+                p_stats = fb_p
+            if not t_stats.get("goals") and not t_stats.get("assists"):
+                t_stats = fb_t
+
+            print(f"{name}: {len(fx)} Fix | {len(rs)} Res | {len(rows_all)} Teams | PS:{len(p_stats.get('goals',[]))} TS:{len(t_stats.get('goals',[]))}")
             payload["leagues"][slug] = {
                 "slug": slug, "league": name,
                 "league_logo": dom_logo or date_data[slug]["league_logo"],
                 "fixtures": fx[:40], "results": rs[:60], "standings": st,
+                "player_stats": p_stats, "team_stats": t_stats,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             new_hist[slug] = rs
 
         cache = await enrich_all(ctx, payload, cache)
+        squads_cache = await scrape_squads_batch(ctx, team_links, squads_cache)
         await browser.close()
 
     os.makedirs("public", exist_ok=True)
@@ -566,7 +820,9 @@ async def main():
         json.dump(new_hist, f, ensure_ascii=False, separators=(",", ":"))
     with open("public/match_details.json", "w", encoding="utf-8") as f:
         json.dump(cache, f, ensure_ascii=False, separators=(",", ":"))
-    print("Saved public/football.json, history.json & match_details.json")
+    with open("public/squads.json", "w", encoding="utf-8") as f:
+        json.dump(squads_cache, f, ensure_ascii=False, separators=(",", ":"))
+    print("Saved public/football.json, history.json, match_details.json & squads.json")
 
 
 if __name__ == "__main__":
