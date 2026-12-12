@@ -101,9 +101,10 @@ STANDINGS_JS = r"""() => {
     if (!nmCell) return null;
     const posTxt = row.querySelector('div[data-id="c-pos"]')?.innerText || "";
     const pos = (posTxt.trim().match(/\d+/) || [""])[0];
-    const link = nmCell.querySelector('a') || nmCell;
+    const anchor = nmCell.querySelector('a') || nmCell.closest('a') || row.querySelector('a[href*="/team/"]') || row.querySelector('a');
+    const link = anchor || nmCell;
     const team = (link.innerText || "").split('\n')[0].trim();
-    const href = nmCell.querySelector('a')?.getAttribute('href') || "";
+    const href = anchor ? (anchor.getAttribute('href') || "") : "";
     const logo = nmCell.querySelector('img')?.getAttribute('src') || nmCell.querySelector('img')?.src || "";
     if (!team) return null;
     return { position: pos, team, team_logo: logo, team_href: href, ...getStats(tid) };
@@ -128,7 +129,7 @@ STANDINGS_JS = r"""() => {
       if (table.length) groups.push({ name: gname, table });
     }
     if (groups.length === 1) return { type: "single", table: groups[0].table };
-    if (groups.length > 1) return { type: "groups", groups };
+    if (groups.length > 1) { const extraLinks = []; for (const a of document.querySelectorAll('a[href*="/team/"]')) { const nm = (a.innerText || "").split('\n')[0].trim(); const hr = a.getAttribute('href') || ""; if (nm && hr) extraLinks.push({ team: nm, href: hr }); } return { type: "groups", groups, extra_links: extraLinks }; }
   }
 
   const table = [];
@@ -136,7 +137,13 @@ STANDINGS_JS = r"""() => {
     const e = parseRow(row);
     if (e && !table.some(t => t.team === e.team)) table.push(e);
   }
-  return { type: "single", table };
+  const extraLinks = [];
+  for (const a of document.querySelectorAll('a[href*="/team/"]')) {
+    const nm = (a.innerText || "").split('\n')[0].trim();
+    const hr = a.getAttribute('href') || "";
+    if (nm && hr) extraLinks.push({ team: nm, href: hr });
+  }
+  return { type: "single", table, extra_links: extraLinks };
 }"""
 
 STATS_DOM_JS = r"""() => {
@@ -187,29 +194,28 @@ SQUAD_DOM_JS = r"""() => {
     const l = lines[i];
     const low = l.toLowerCase();
     if (low === 'coach' || low === 'manager') { section = 'coach'; continue; }
-    if (low === 'goalkeepers') { section = 'goalkeepers'; continue; }
-    if (low === 'defenders') { section = 'defenders'; continue; }
-    if (low === 'midfielders') { section = 'midfielders'; continue; }
-    if (low === 'forwards' || low === 'attackers') { section = 'forwards'; continue; }
-    if (low === 'discover more' || low === 'standings' || low === 'results') { section = ''; continue; }
+    if (low === 'goalkeepers' || low === 'goalkeeper') { section = 'goalkeepers'; continue; }
+    if (low === 'defenders' || low === 'defender') { section = 'defenders'; continue; }
+    if (low === 'midfielders' || low === 'midfielder') { section = 'midfielders'; continue; }
+    if (low === 'forwards' || low === 'forward' || low === 'attackers') { section = 'forwards'; continue; }
+    if (low === 'discover more' || low === 'standings' || low === 'results' || low === 'fixtures') { section = ''; continue; }
 
-    if (section === 'coach' && !res.coach && l.length > 2 && l.length < 50) {
+    if (section === 'coach' && !res.coach && l.length > 2 && l.length < 50 && !l.startsWith('#')) {
       const next = lines[i + 1] || '';
       res.coach = { name: l, country: (next.length < 30 && !next.startsWith('#')) ? next : '' };
       section = '';
     } else if (section in res.groups) {
       const next = lines[i + 1] || '';
-      if (next.startsWith('#')) {
-        const num = next.replace('#', '').trim();
-        const ctry = (lines[i + 2] && !lines[i + 2].startsWith('#') && lines[i + 2].length < 30) ? lines[i + 2] : '';
-        res.groups[section].push({ name: l, number: num, country: ctry });
+      const numMatch = next.match(/^#?(\d{1,2})$/);
+      if (numMatch && l.length > 1 && l.length < 50 && !/^\d+$/.test(l)) {
+        const ctry = (lines[i + 2] && !/^#?\d{1,2}$/.test(lines[i + 2]) && lines[i + 2].length < 30) ? lines[i + 2] : '';
+        res.groups[section].push({ name: l, number: numMatch[1], country: ctry });
         i += ctry ? 2 : 1;
       }
     }
   }
   return res;
 }"""
-
 
 def load_json(url, label):
     try:
@@ -870,11 +876,13 @@ async def main():
             rs.sort(key=lambda m: m.get("kickoff_iso") or "", reverse=True)
             st = attach_form_and_splits(st, rs)
 
+            extra_map = {norm(x["team"]): x["href"] for x in (st.pop("extra_links", None) or []) if x.get("team") and x.get("href")}
             rows_all = st.get("table", []) if st.get("type") == "single" else [r for g in st.get("groups", []) for r in g.get("table", [])]
             for r in rows_all:
-                if r.get("team") and r.get("team_href"):
-                    team_links[norm(r["team"])] = {"team": r["team"], "logo": r.get("team_logo", ""), "href": r["team_href"]}
-                    r.pop("team_href", None)
+                t_clean = r.get("team") or ""
+                hr = r.pop("team_href", None) or extra_map.get(norm(t_clean), "")
+                if t_clean and hr:
+                    team_links[norm(t_clean)] = {"team": t_clean, "logo": r.get("team_logo", ""), "href": hr}
 
             fb_p, fb_t = build_fallback_stats(st, rs)
             if not p_stats.get("goals") and not p_stats.get("assists"):
@@ -893,6 +901,7 @@ async def main():
             new_hist[slug] = rs
 
         cache = await enrich_all(ctx, payload, cache)
+        print(f"Collected {len(team_links)} club squad links")
         squads_cache = await scrape_squads_batch(ctx, team_links, squads_cache)
         await browser.close()
 
