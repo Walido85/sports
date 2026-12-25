@@ -456,6 +456,7 @@ def parse_api_table_rows(stage):
     tables = lt[0].get("Tables") or []
     if not tables or not isinstance(tables, list):
         return []
+    # LTT == 1 is usually Overall table; fallback to first table.
     overall = next((t for t in tables if t.get("LTT") == 1), tables[0])
     teams = overall.get("team") or []
     rows = []
@@ -789,6 +790,29 @@ def build_fallback_stats(standings, results):
     return {"goals": p_goals, "assists": p_assists}, {"goals": team_goals[:10], "assists": []}
 
 
+ALLOWED_EXTRA_LIVE_RE = re.compile(
+    r"\b("
+    r"world cup|africa cup|afcon|caf confederation|arab cup|nations league|euro\b|copa america|"
+    r"conference league|fa cup|efl cup|carabao|copa del rey|coupe de france|coppa italia|dfb.pokal|"
+    r"tunisia cup|coupe de tunisie|super cup|supercopa|troph[eé]e des champions|"
+    r"saudi pro|botola|egypt.*premier|algeria.*ligue 1"
+    r")\b",
+    re.I,
+)
+
+
+def is_allowed_live_stage(st, tracked_slug):
+    if tracked_slug:
+        return True
+    ccd = (st.get("Ccd") or "").strip().lower()
+    scd = (st.get("Scd") or "").strip().lower()
+    cnm = (st.get("Cnm") or "").strip().lower()
+    comp = (st.get("CompN") or "").strip().lower()
+    snm = (st.get("Snm") or "").strip().lower()
+    full = f"{ccd} {scd} {cnm} {comp} {snm}"
+    return bool(ALLOWED_EXTRA_LIVE_RE.search(full))
+
+
 async def scrape_live(sem):
     out = []
     data = await async_get_json(LIVE_API, sem, timeout=15)
@@ -797,6 +821,8 @@ async def scrape_live(sem):
             if is_excluded_stage(st):
                 continue
             tracked_slug = stage_to_slug(st)
+            if not is_allowed_live_stage(st, tracked_slug):
+                continue
             for ev in (st.get("Events") or []):
                 b, it = parse_event(ev, st, tracked_slug=tracked_slug)
                 if b == "live" and it:
@@ -957,11 +983,13 @@ async def scrape_dom_player_stats():
 
 async def enrich_all(sem, payload, cache):
     todo, seen = [], set()
+    # 1. All live matches
     for m in payload.get("live", {}).get("matches", []):
         eid = m.get("eid")
         if eid and eid not in seen:
             seen.add(eid)
             todo.append(m)
+    # 2. Top 4 upcoming fixtures & top 6 recent results per league (for stadium, referee, events, goalscorers)
     for lg in payload.get("leagues", {}).values():
         for m in (lg.get("fixtures") or [])[:4]:
             eid = m.get("eid")
@@ -1027,6 +1055,7 @@ async def main():
     stage_data = results_all[2]
     dom_stats_map = results_all[3] if run_dom else {}
 
+    # Build logo map across all events so standings/clubs never miss a crest.
     api_logo_map = {}
     for m in live_data.get("matches", []):
         if m.get("home_logo"):
@@ -1057,17 +1086,21 @@ async def main():
         sd = stage_data.get(slug, {})
         dd = date_data.get(slug, {})
 
+        # Standings: Stage API first, fallback to previous valid standings.
         st = sd.get("standings") or {}
         if not has_standings_rows(st) and has_standings_rows(prev_lg.get("standings")):
             st = prev_lg["standings"]
 
+        # Fixtures: Merge Stage API + Date API, exclude currently live matches, sort chronologically.
         raw_fx = [m for m in (dd.get("fixtures", []) + sd.get("fixtures", [])) if str(m.get("eid") or "") not in live_eids]
         fx = merge_matches(raw_fx, [], limit=60)
         fx.sort(key=lambda m: m.get("kickoff_iso") or "9999")
 
+        # Results: Merge Date API + Stage API + historical cache, sort newest first.
         rs = merge_matches(dd.get("results", []) + sd.get("results", []), old_hist.get(slug, []), limit=150)
         rs.sort(key=lambda m: m.get("kickoff_iso") or "", reverse=True)
 
+        # Clean HTTPS competition logo (NEVER data:image base64!)
         prev_logo = str(prev_lg.get("league_logo") or "")
         if prev_logo.startswith("data:"):
             prev_logo = ""
@@ -1086,6 +1119,7 @@ async def main():
         }
         new_hist[slug] = rs[:150]
 
+    # Enrich matches BEFORE computing fallback top scorers & form splits so events populate player_stats!
     cache = await enrich_all(sem, payload, cache)
 
     for slug, name, *_ in LEAGUES:
