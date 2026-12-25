@@ -21,11 +21,14 @@ FOOTBALL_URL = RAW + "football.json"
 HISTORY_URL = RAW + "history.json"
 DETAILS_URL = RAW + "match_details.json"
 SQUADS_URL = RAW + "squads.json"
+AR_DICT_URL = RAW + "ar_dict.json"
 
 API_BASE = "https://prod-cdn-public-api.livescore.com/v1/api/app/"
 LIVE_API = API_BASE + "live/soccer/0?countryCode=TN&locale=en"
+LIVE_API_AR = API_BASE + "live/soccer/0?countryCode=TN&locale=ar"
 DATE_API = API_BASE + "date/soccer/{ymd}/0?countryCode=TN&locale=en"
 STAGE_API = API_BASE + "stage/soccer/{stage_path}/0?countryCode=TN&locale=en"
+STAGE_API_AR = API_BASE + "stage/soccer/{stage_path}/0?countryCode=TN&locale=ar"
 LOGO_CDN = "https://lsm-static-prod.livescore.com/medium/"
 COMP_LOGO_CDN = "https://static.livescore.com/competition/high/"
 FLAG_LOGO_CDN = "https://static.livescore.com/i2/fh/"
@@ -38,6 +41,122 @@ DOM_CONCURRENCY = 3
 MAX_DETAILS = 70
 MAX_SQUADS_PER_RUN = 16
 STANDINGS_REFRESH_MINUTES = 45
+AR_REFRESH_HOURS = 6
+
+# Curated high-precision Arabic names (overrides raw machine/mixed LiveScore strings like "ES حمام سوسه")
+CURATED_AR_TEAMS = {
+    # Tunisia Ligue 1 (all current & recent clubs)
+    "esperance": "الترجي الرياضي التونسي",
+    "esperance de tunis": "الترجي الرياضي التونسي",
+    "esperance sportive de tunis": "الترجي الرياضي التونسي",
+    "club africain": "النادي الإفريقي",
+    "etoile du sahel": "النجم الرياضي الساحلي",
+    "etoile sportive du sahel": "النجم الرياضي الساحلي",
+    "cs sfaxien": "النادي الرياضي الصفاقسي",
+    "us monastir": "الاتحاد الرياضي المنستيري",
+    "stade tunisien": "الملعب التونسي",
+    "ca bizertin": "النادي الرياضي البنزرتي",
+    "ben guerdane": "اتحاد بن قردان",
+    "us ben guerdane": "اتحاد بن قردان",
+    "zarzis": "الترجي الرياضي الجرجيسي",
+    "es zarzis": "الترجي الرياضي الجرجيسي",
+    "olympique de beja": "الأولمبي الباجي",
+    "etoile metlaoui": "نجم المتلوي",
+    "es metlaoui": "نجم المتلوي",
+    "avenir de la marsa": "المستقبل الرياضي بالمرسى",
+    "as marsa": "المستقبل الرياضي بالمرسى",
+    "cs hammam lif": "النادي الرياضي لحمام الأنف",
+    "es hamam sousse": "الأمل الرياضي بحمام سوسة",
+    "es hammam sousse": "الأمل الرياضي بحمام سوسة",
+    "js omrane": "الشبيبة الرياضية بالعمران",
+    "ps sakiet eddaier": "تقدم ساقية الدائر",
+    "as soliman": "المستقبل الرياضي بسليمان",
+    "as gabes": "المستقبل الرياضي بقابس",
+    "egs gafsa": "القوافل الرياضية بقفصة",
+    "us tataouine": "اتحاد تطاوين",
+    "js kairouanaise": "الشبيبة الرياضية القيروانية",
+    "stade gabesien": "الملعب القابسي",
+    "tunisia": "منتخب تونس",
+    # Major CAF / Arab clubs
+    "al ahly": "الأهلي المصري",
+    "zamalek": "الزمالك",
+    "pyramids": "بيراميدز",
+    "pyramids fc": "بيراميدز",
+    "mamelodi sundowns": "ماميلودي صن داونز",
+    "wydad": "الوداد الرياضي",
+    "wydad casablanca": "الوداد الرياضي",
+    "raja casablanca": "الرجاء الرياضي",
+    "as far": "الجيش الملكي",
+    "rs berkane": "نهضة بركان",
+    "mc alger": "مولودية الجزائر",
+    "cr belouizdad": "شباب بلوزداد",
+    "usm alger": "اتحاد العاصمة",
+    "js kabylie": "شبيبة القبائل",
+    "al hilal omdurman": "الهلال السوداني",
+    "petro atletico": "بيترو أتلتيكو",
+    "simba": "سيمبا",
+    "young africans": "يانغ أفريكانز",
+    "tp mazembe": "تي بي مازيمبي",
+    "orlando pirates": "أورلاندو بايرتس",
+    "stade malien": "الملعب المالي",
+    # European giants (clean Arabic)
+    "real madrid": "ريال مدريد",
+    "barcelona": "برشلونة",
+    "atletico madrid": "أتلتيكو مدريد",
+    "manchester city": "مانشستر سيتي",
+    "manchester united": "مانشستر يونايتد",
+    "liverpool": "ليفربول",
+    "arsenal": "أرسنال",
+    "chelsea": "تشيلسي",
+    "tottenham hotspur": "توتنهام",
+    "newcastle united": "نيوكاسل يونايتد",
+    "aston villa": "أستون فيلا",
+    "paris saint germain": "باريس سان جيرمان",
+    "olympique de marseille": "أولمبيك مرسيليا",
+    "marseille": "مرسيليا",
+    "lyon": "أولمبيك ليون",
+    "olympique lyonnais": "أولمبيك ليون",
+    "as monaco": "موناكو",
+    "monaco": "موناكو",
+    "lille": "ليل",
+    "bayern munich": "بايرن ميونخ",
+    "borussia dortmund": "بوروسيا دورتموند",
+    "bayer leverkusen": "باير ليفركوزن",
+    "rb leipzig": "لايبزيغ",
+    "inter": "إنتر ميلان",
+    "inter milan": "إنتر ميلان",
+    "ac milan": "ميلان",
+    "juventus": "يوفنتوس",
+    "napoli": "نابولي",
+    "as roma": "روما",
+    "roma": "روما",
+    "lazio": "لاتسيو",
+    "atalanta": "أتالانتا",
+    "fiorentina": "فيورنتينا",
+}
+
+CURATED_AR_ROUNDS = {
+    "ligue i": "الرابطة التونسية المحترفة الأولى",
+    "ligue 1": "الدوري الفرنسي",
+    "premier league": "الدوري الإنجليزي الممتاز",
+    "laliga": "الدوري الإسباني",
+    "serie a": "الدوري الإيطالي",
+    "bundesliga": "الدوري الألماني",
+    "league stage": "مرحلة الدوري",
+    "group a": "المجموعة أ",
+    "group b": "المجموعة ب",
+    "group c": "المجموعة ج",
+    "group d": "المجموعة د",
+    "group e": "المجموعة هـ",
+    "group f": "المجموعة و",
+    "group g": "المجموعة ز",
+    "group h": "المجموعة ح",
+    "knockout round play offs": "ملحق الأدوار الإقصائية",
+    "round of 16": "دور الـ16",
+    "quarter finals": "ربع النهائي",
+    "semi finals": "نصف النهائي",
+    "final": "النهائي",
+}
 
 # (slug, display_name, livescore_web_path, api_stage_paths, fallback_flag_code, has_stats_tabs)
 LEAGUES = [
@@ -228,7 +347,7 @@ def load_json(url, label):
         req = urllib.request.Request(
             busted_url,
             headers={
-                "User-Agent": "Twensa/9.1",
+                "User-Agent": "Twensa/9.2",
                 "Cache-Control": "no-cache",
                 "Pragma": "no-cache",
             },
@@ -412,6 +531,8 @@ def parse_event(ev, st, tracked_slug=""):
         "eid": eid,
         "home": home,
         "away": away,
+        "home_tid": str(t1.get("ID") or ""),
+        "away_tid": str(t2.get("ID") or ""),
         "home_logo": logo_url(t1.get("Img")),
         "away_logo": logo_url(t2.get("Img")),
         "date": d_lbl,
@@ -861,6 +982,107 @@ async def scrape_dates(sem):
     return by_lg
 
 
+def clean_ar_team_name(raw_ar):
+    s = str(raw_ar or "").strip()
+    if not s:
+        return ""
+    if re.search(r"[\u0600-\u06ff]", s):
+        s = re.sub(r"\b(FC|CF|SC|AC|AS|ES|US|CS|CA|SS|SV|TSG|VfB|VfL|FSV|RB|UD|CD|SD|RCD|RC|FK|NK|SK|BK|OSC|OGC|SL|KV|KRC|BSC|AFC|SSC)\b", "", s, flags=re.I)
+        s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def should_refresh_ar_dict(ar_dict, needed_teams):
+    if "--force-full" in sys.argv:
+        return True
+    teams_map = ar_dict.get("teams") if isinstance(ar_dict, dict) else None
+    if not isinstance(teams_map, dict) or len(teams_map) < 80:
+        return True
+    missing = sum(1 for t in needed_teams if t and t not in teams_map and t not in CURATED_AR_TEAMS)
+    if missing >= 5:
+        return True
+    ts_raw = ar_dict.get("updated_at") or ""
+    if not ts_raw:
+        return True
+    try:
+        prev_dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - prev_dt).total_seconds() >= AR_REFRESH_HOURS * 3600
+    except Exception:
+        return True
+
+
+async def scrape_arabic_dictionary(sem, en_stage_events, en_live_events, existing_dict):
+    """Fetch LiveScore locale=ar stage & live APIs and align by Event Eid / Team ID -> compact EN->AR dictionary."""
+    teams = dict(existing_dict.get("teams") or {}) if isinstance(existing_dict, dict) else {}
+    rounds = dict(existing_dict.get("rounds") or {}) if isinstance(existing_dict, dict) else {}
+
+    en_by_eid = {}
+    en_by_tid = {}
+    for ev_info in en_stage_events + en_live_events:
+        eid = ev_info.get("eid")
+        if eid:
+            en_by_eid[eid] = (ev_info.get("home", ""), ev_info.get("away", ""))
+        if ev_info.get("home_tid") and ev_info.get("home"):
+            en_by_tid[ev_info["home_tid"]] = ev_info["home"]
+        if ev_info.get("away_tid") and ev_info.get("away"):
+            en_by_tid[ev_info["away_tid"]] = ev_info["away"]
+
+    stage_paths = [sp for _, _, _, spaths, _, _ in LEAGUES for sp in spaths]
+
+    async def one_ar_stage(sp):
+        d = await async_get_json(STAGE_API_AR.format(stage_path=sp), sem, timeout=12)
+        return (d.get("Stages") or []) if isinstance(d, dict) else []
+
+    async def ar_live():
+        d = await async_get_json(LIVE_API_AR, sem, timeout=12)
+        return (d.get("Stages") or []) if isinstance(d, dict) else []
+
+    all_ar_stages_nested = await asyncio.gather(ar_live(), *(one_ar_stage(sp) for sp in stage_paths))
+    matched_count = 0
+    for stages in all_ar_stages_nested:
+        for st in stages:
+            for ev in (st.get("Events") or []):
+                eid = str(ev.get("Eid") or "")
+                t1l, t2l = ev.get("T1") or [], ev.get("T2") or []
+                t1 = t1l[0] if t1l and isinstance(t1l[0], dict) else {}
+                t2 = t2l[0] if t2l and isinstance(t2l[0], dict) else {}
+                ar1 = clean_ar_team_name(t1.get("Nm"))
+                ar2 = clean_ar_team_name(t2.get("Nm"))
+                tid1 = str(t1.get("ID") or "")
+                tid2 = str(t2.get("ID") or "")
+
+                en_pair = en_by_eid.get(eid)
+                en1 = (en_pair[0] if en_pair else "") or en_by_tid.get(tid1, "")
+                en2 = (en_pair[1] if en_pair else "") or en_by_tid.get(tid2, "")
+                if en1 and ar1 and re.search(r"[\u0600-\u06ff]", ar1):
+                    teams[norm(en1)] = ar1
+                    matched_count += 1
+                if en2 and ar2 and re.search(r"[\u0600-\u06ff]", ar2):
+                    teams[norm(en2)] = ar2
+                    matched_count += 1
+
+            lt = (st.get("LeagueTable") or {}).get("L") or []
+            if lt and isinstance(lt, list):
+                for tbl in (lt[0].get("Tables") or []):
+                    for row in (tbl.get("team") or []):
+                        if not isinstance(row, dict):
+                            continue
+                        tid = str(row.get("Tid") or "")
+                        ar_nm = clean_ar_team_name(row.get("Tnm"))
+                        en_nm = en_by_tid.get(tid, "")
+                        if en_nm and ar_nm and re.search(r"[\u0600-\u06ff]", ar_nm):
+                            teams[norm(en_nm)] = ar_nm
+
+    teams.update(CURATED_AR_TEAMS)
+    rounds.update(CURATED_AR_ROUNDS)
+    print(f"Arabic dictionary refreshed: {len(teams)} teams, {len(rounds)} rounds ({matched_count} matched via LiveScore locale=ar)")
+    return {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "teams": teams,
+        "rounds": rounds,
+    }
+
+
 async def scrape_competition_stages(sem):
     """Fetch complete season fixtures, results, standings & competition emblems for ALL 9 leagues via pure JSON API."""
     out = {}
@@ -983,13 +1205,11 @@ async def scrape_dom_player_stats():
 
 async def enrich_all(sem, payload, cache):
     todo, seen = [], set()
-    # 1. All live matches
     for m in payload.get("live", {}).get("matches", []):
         eid = m.get("eid")
         if eid and eid not in seen:
             seen.add(eid)
             todo.append(m)
-    # 2. Top 4 upcoming fixtures & top 6 recent results per league (for stadium, referee, events, goalscorers)
     for lg in payload.get("leagues", {}).values():
         for m in (lg.get("fixtures") or [])[:4]:
             eid = m.get("eid")
@@ -1041,6 +1261,7 @@ async def main():
     old_hist = load_json(HISTORY_URL, "history")
     cache = clean_cache(load_json(DETAILS_URL, "match_details"))
     squads_cache = load_json(SQUADS_URL, "squads")
+    ar_dict = load_json(AR_DICT_URL, "ar_dict")
     run_dom = should_run_dom_stats(prev_football)
     print(f"Scrape mode: PURE STAGE API + {'DOM STATS' if run_dom else 'CACHED/EVENT STATS'}")
 
@@ -1055,7 +1276,6 @@ async def main():
     stage_data = results_all[2]
     dom_stats_map = results_all[3] if run_dom else {}
 
-    # Build logo map across all events so standings/clubs never miss a crest.
     api_logo_map = {}
     for m in live_data.get("matches", []):
         if m.get("home_logo"):
@@ -1071,11 +1291,54 @@ async def main():
                     if m.get("away_logo"):
                         api_logo_map[norm(m.get("away"))] = m["away_logo"]
 
+    en_stage_events = []
+    needed_teams = set()
+    for d_lg in stage_data.values():
+        for bucket in ("fixtures", "results"):
+            for m in d_lg.get(bucket, []):
+                en_stage_events.append(m)
+                needed_teams.add(norm(m.get("home")))
+                needed_teams.add(norm(m.get("away")))
+        st_obj = d_lg.get("standings") or {}
+        st_rows = st_obj.get("table") or [r for g in (st_obj.get("groups") or []) for r in (g.get("table") or [])]
+        for r in st_rows:
+            needed_teams.add(norm(r.get("team")))
+    en_live_events = live_data.get("matches", [])
+    for m in en_live_events:
+        needed_teams.add(norm(m.get("home")))
+        needed_teams.add(norm(m.get("away")))
+
+    if should_refresh_ar_dict(ar_dict, needed_teams):
+        ar_dict = await scrape_arabic_dictionary(sem, en_stage_events, en_live_events, ar_dict)
+    else:
+        ar_dict.setdefault("teams", {}).update(CURATED_AR_TEAMS)
+        ar_dict.setdefault("rounds", {}).update(CURATED_AR_ROUNDS)
+
+    for m in en_live_events:
+        m.pop("home_tid", None)
+        m.pop("away_tid", None)
+    for src in (date_data, stage_data):
+        for d_lg in src.values():
+            for bucket in ("fixtures", "results"):
+                for m in d_lg.get(bucket, []):
+                    m.pop("home_tid", None)
+                    m.pop("away_tid", None)
+
+    all_ar_teams = ar_dict.get("teams") or {}
+    compact_ar_teams = {k: all_ar_teams[k] for k in needed_teams if k in all_ar_teams}
+    for k, v in CURATED_AR_TEAMS.items():
+        if k in needed_teams:
+            compact_ar_teams[k] = v
+
     live_eids = {str(m.get("eid")) for m in live_data.get("matches", []) if m.get("eid")}
     payload = {
         "updated_at": t0.isoformat(),
         "standings_updated_at": t0.isoformat(),
         "stats_updated_at": t0.isoformat() if run_dom else (prev_football.get("stats_updated_at") or t0.isoformat()),
+        "i18n_ar": {
+            "teams": compact_ar_teams,
+            "rounds": ar_dict.get("rounds") or CURATED_AR_ROUNDS,
+        },
         "live": live_data,
         "leagues": {},
     }
@@ -1086,21 +1349,17 @@ async def main():
         sd = stage_data.get(slug, {})
         dd = date_data.get(slug, {})
 
-        # Standings: Stage API first, fallback to previous valid standings.
         st = sd.get("standings") or {}
         if not has_standings_rows(st) and has_standings_rows(prev_lg.get("standings")):
             st = prev_lg["standings"]
 
-        # Fixtures: Merge Stage API + Date API, exclude currently live matches, sort chronologically.
         raw_fx = [m for m in (dd.get("fixtures", []) + sd.get("fixtures", [])) if str(m.get("eid") or "") not in live_eids]
         fx = merge_matches(raw_fx, [], limit=60)
         fx.sort(key=lambda m: m.get("kickoff_iso") or "9999")
 
-        # Results: Merge Date API + Stage API + historical cache, sort newest first.
         rs = merge_matches(dd.get("results", []) + sd.get("results", []), old_hist.get(slug, []), limit=150)
         rs.sort(key=lambda m: m.get("kickoff_iso") or "", reverse=True)
 
-        # Clean HTTPS competition logo (NEVER data:image base64!)
         prev_logo = str(prev_lg.get("league_logo") or "")
         if prev_logo.startswith("data:"):
             prev_logo = ""
@@ -1119,7 +1378,6 @@ async def main():
         }
         new_hist[slug] = rs[:150]
 
-    # Enrich matches BEFORE computing fallback top scorers & form splits so events populate player_stats!
     cache = await enrich_all(sem, payload, cache)
 
     for slug, name, *_ in LEAGUES:
@@ -1151,9 +1409,11 @@ async def main():
         json.dump(cache, f, ensure_ascii=False, separators=(",", ":"))
     with open("public/squads.json", "w", encoding="utf-8") as f:
         json.dump(squads_cache, f, ensure_ascii=False, separators=(",", ":"))
+    with open("public/ar_dict.json", "w", encoding="utf-8") as f:
+        json.dump(ar_dict, f, ensure_ascii=False, separators=(",", ":"))
 
     elapsed = (datetime.now(timezone.utc) - t0).total_seconds()
-    print(f"Done in {elapsed:.1f}s -> saved football.json, history.json, match_details.json & squads.json")
+    print(f"Done in {elapsed:.1f}s -> saved football.json, history.json, match_details.json, squads.json & ar_dict.json")
 
 
 if __name__ == "__main__":
